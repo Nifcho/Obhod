@@ -51,6 +51,7 @@
     server: new Map(Object.entries(LS.get('obhod.server', {}))),
     queue: LS.get('obhod.queue', []),
     reports: LS.get('obhod.reports', []), reportsOld: false,
+    repFix: LS.get('obhod.repFix', false),   // скриптът в таблицата приема „кофата е сменена“
     narq: LS.get('obhod.narq', []), narOld: false, pin: LS.get('obhod.pin', null),
     broken: new Map(Object.entries(LS.get('obhod.broken', {}))),
     drivers: LS.get('obhod.drivers', CFG.drivers || []),
@@ -81,9 +82,11 @@
   // счупени кофи: подадени (от таблицата) + чакащи изпращане от този телефон
   function brokenOf(id) {
     const pend = S.reports.filter(r => r.pid === id);
-    if (pend.length) { const r = pend[pend.length - 1]; return { kind: r.kind, note: r.note, by: r.by, at: r.at, pending: true }; }
+    if (pend.length) { const r = pend[pend.length - 1]; if (r.fix) return null; return { kind: r.kind, note: r.note, by: r.by, at: r.at, pending: true }; }
     return S.broken.get(id) || null;
   }
+  // „кофата е сменена“ се праща само към скрипт, който го познава (иначе по-старият би го записал като нов сигнал)
+  const repOut = () => S.reports.filter(r => !r.fix || S.repFix);
   function saveServer() { const o = {}; S.server.forEach((v, k) => { o[k] = v; }); LS.set('obhod.server', o); }
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -106,8 +109,8 @@
     syncing = true;
     let res = null;
     try {
-      if (S.queue.length || S.reports.length || S.narq.length) {
-        const ops = S.queue.slice(0, 40), reports = S.reports.slice(0, 10), nar = S.narq.slice(0, 40);
+      if (S.queue.length || repOut().length || S.narq.length) {
+        const ops = S.queue.slice(0, 40), reports = repOut().slice(0, 10), nar = S.narq.slice(0, 40);
         const body = { ops };
         if (reports.length) body.reports = reports;
         if (nar.length) { body.nar = nar; body.nariad = 1; if (S.pin && S.pin.pin) body.pin = S.pin.pin; }
@@ -147,6 +150,7 @@
         saveServer();
         if (res.drivers && res.drivers.length) { S.drivers = res.drivers; LS.set('obhod.drivers', S.drivers); }
         if (res.driverInfo) { S.driverInfo = res.driverInfo; LS.set('obhod.driverInfo', S.driverInfo); applyAccess(); }
+        if (Array.isArray(res.repCaps)) { S.repFix = res.repCaps.indexOf('fix') >= 0; LS.set('obhod.repFix', S.repFix); }
         if (Array.isArray(res.broken)) {
           S.broken = new Map(res.broken.map(b => [b.pid, b]));
           const o = {}; S.broken.forEach((v, k) => { o[k] = v; }); LS.set('obhod.broken', o);
@@ -156,7 +160,7 @@
     } catch (e) { S.syncErr = true; }
     syncing = false;
     refresh();
-    scheduleSync(S.queue.length ? (S.syncErr ? 8000 : 1500) : ((S.reports.length && !S.reportsOld) || (S.narq.length && !S.narOld)) && !S.syncErr ? 3000 : (Number(CFG.pollSec) || 10) * 1000);
+    scheduleSync(S.queue.length ? (S.syncErr ? 8000 : 1500) : ((repOut().length && !S.reportsOld) || (S.narq.length && !S.narOld)) && !S.syncErr ? 3000 : (Number(CFG.pollSec) || 10) * 1000);
   }
   function scheduleSync(ms) {
     if (!API) return;
@@ -948,6 +952,7 @@
     else if (S.queue.length) { mode = 'pending'; txt = 'Записвам…'; }
     else if (S.narq.length && S.narOld) { mode = 'pending'; txt = 'Промените в наряда чакат – скриптът в таблицата трябва да се обнови'; }
     else if (S.narq.length) { mode = 'pending'; txt = S.syncErr ? 'Няма връзка – промените в наряда чакат' : 'Записвам наряда…'; }
+    else if (S.reports.length && !repOut().length) { mode = 'pending'; txt = 'Отмяната на сигнала чака – скриптът в таблицата трябва да се обнови'; }
     else if (S.reports.length) { mode = 'pending'; txt = S.reportsOld ? 'Сигналът за счупена кофа чака – таблицата още не го приема' : (S.syncErr ? 'Няма връзка – сигналът за счупена кофа чака' : 'Изпращам сигнала…'); }
     else if (S.syncErr) { mode = 'offline'; txt = 'Няма връзка с таблицата'; }
     else if (S.lastSync) { mode = 'live'; txt = 'Общи отметки · на живо'; }
@@ -1089,13 +1094,14 @@
     const nv = el('a', 'btn'); setLink(nv, navUrl(p)); nv.dataset.nav = p.id; nv.innerHTML = ICON.nav + '<span>Навигация</span>';
     acts.append(tg, nv); card.append(acts);
     if (other) return;
-    const rb = el('button', 'btn brkbtn'); rb.type = 'button'; rb.dataset.act = 'broken'; rb.dataset.id = p.id;
-    rb.innerHTML = ICON.warn + '<span>Счупена кофа</span>';
+    // счупена кофа: подаване на сигнал; ако вече е подаден – „Кофата е сменена“ го маха
+    const rb = el('button', 'btn brkbtn' + (bk ? ' fixbtn' : '')); rb.type = 'button'; rb.dataset.act = bk ? 'brokenfix' : 'broken'; rb.dataset.id = p.id;
+    rb.innerHTML = (bk ? ICON.on : ICON.warn) + '<span></span>'; rb.lastChild.textContent = bk ? 'Кофата е сменена' : 'Счупена кофа';
     if (p.kind === 'turg') {
       const bb = el('button', 'btn binsbtn'); bb.type = 'button'; bb.dataset.act = 'bins'; bb.dataset.id = p.id;
       bb.append(el('span', null, 'Кофи'));
       const dt = dotsEl(p); if (dt) bb.append(dt); else bb.append(el('span', 'muted', 'няма'));
-      rb.lastChild.textContent = 'Счупена';
+      rb.lastChild.textContent = bk ? 'Сменена' : 'Счупена';
       const two = el('div', 'acts two'); two.append(bb, rb); card.append(two);
     } else card.append(rb);
   }
@@ -1391,6 +1397,7 @@
     else if (act === 'navchange') openNavPicker(null);
     else if (act === 'install') openInstall(true);
     else if (act === 'broken') openBroken(t.dataset.id);
+    else if (act === 'brokenfix') openFix(t.dataset.id);
     else if (act === 'xfer') transferTo(t.dataset.key);
     else if (act === 'naredit') requirePin(openNarEditor);
     else if (act === 'ordtpl') { if (tplArm > Date.now()) { tplArm = 0; saveTplOrder(); } else { tplArm = Date.now() + 4000; renderList(); setTimeout(() => { if (tplArm && tplArm <= Date.now()) { tplArm = 0; renderList(); } }, 4100); } }
@@ -1552,6 +1559,26 @@
     S.reports.push(r); LS.set('obhod.reports', S.reports);
     if (navigator.vibrate) navigator.vibrate(35);
     toast('Сигналът е изпратен – Ники ще получи известие.');
+    refresh(); scheduleSync(50);
+  });
+
+  // ---------- кофата е сменена/оправена: сигналът се маха за всички ----------
+  let fixFor = null;
+  function openFix(id) {
+    const p = ptById[id]; if (!p) return;
+    if (!S.name) { openWho(); toast('Първо изберете кой сте.'); return; }
+    fixFor = id;
+    $('#fixWhere').textContent = (p.kind === 'turg' ? p.st : 'т. ' + p.n + (p.st ? ' – ' + p.st : '')) + ' · ' + p.routeName;
+    $('#fixModal').hidden = false; $('#fixYes').focus();
+  }
+  $('#fixNo').addEventListener('click', () => { $('#fixModal').hidden = true; });
+  $('#fixModal').addEventListener('click', e => { if (e.target.id === 'fixModal') $('#fixModal').hidden = true; });
+  $('#fixYes').addEventListener('click', () => {
+    const p = ptById[fixFor]; $('#fixModal').hidden = true; if (!p) return;
+    if (!API) { S.broken.delete(p.id); const o = {}; S.broken.forEach((v, k) => { o[k] = v; }); LS.set('obhod.broken', o); }
+    else { S.reports.push({ id: uid(), fix: true, pid: p.id, route: p.routeName, n: p.n, st: p.st, at: Date.now(), by: S.name }); LS.set('obhod.reports', S.reports); }
+    if (navigator.vibrate) navigator.vibrate(35);
+    toast('Сигналът е махнат – кофата е отбелязана като сменена.');
     refresh(); scheduleSync(50);
   });
 

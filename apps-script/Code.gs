@@ -20,7 +20,8 @@
  *   „Преводи“  – английските преводи на бележките и етикетите (за шофьорите на английски); правят се сами
  *                с Google Translate, а грешен превод се поправя в колона „English“.
  *   „Счупени“  – сигнали за счупени кофи от шофьорите; за всеки идва имейл (адресът е в лист „Настройки“).
- *                Когато кофата е оправена, напишете „Оправено“ в колона „Статус“ – маха се от приложението.
+ *                Когато кофата е оправена, напишете „Оправено“ в колона „Статус“ – маха се от приложението
+ *                (или шофьорът натиска „Кофата е сменена“ в приложението – тогава Статус става „Сменена – име, дата“).
  *
  * Първи път след добавянето на сигналите: изберете функцията „probaIzvestie“ горе и натиснете ▶ „Изпълни“,
  * разрешете достъпа (изпращане на имейл) – ще дойде пробен имейл. После внедрете нова версия.
@@ -130,6 +131,7 @@ function handle_(p) {
       out.nariad = readNariad_(ss);
     }
     out.broken = readBroken_(ss);
+    out.repCaps = ['fix'];   // приложението може да отбелязва кофата като сменена
     out.visits = readState_(ss);
     out.drivers = drv.map(function (d) { return d.name; });
     out.driverInfo = driverInfo_(drv);
@@ -478,6 +480,7 @@ function applyNar_(ss, op) {
 
 // ---------- сигнали за счупени кофи ----------
 function applyReport_(ss, rp) {
+  if (rp.fix) { fixBroken_(ss, rp); return; }
   var sh = ss.getSheetByName(SHEET_BROKEN);
   var id = String(rp.id);
   var n = sh.getLastRow() - 1;
@@ -495,6 +498,24 @@ function applyReport_(ss, rp) {
   try { notifyBroken_(ss, rp, at, by, map); status = 'Изпратено ' + Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'dd.MM HH:mm'); }
   catch (err) { status = 'Грешка: ' + String(err).slice(0, 200); }
   sh.getRange(last, 10).setValue(status);
+}
+
+// „Кофата е сменена“ от приложението: всички отворени сигнали за тази точка стават „Сменена – име, дата“
+function fixBroken_(ss, rp) {
+  var sh = ss.getSheetByName(SHEET_BROKEN);
+  var n = sh.getLastRow() - 1;
+  if (n < 1) return;
+  var pid = String(rp.pid || '');
+  if (!pid) return;
+  var rows = sh.getRange(2, 1, n, 12).getValues();
+  var when = Utilities.formatDate(new Date(Number(rp.at) || Date.now()), ss.getSpreadsheetTimeZone(), 'dd.MM HH:mm');
+  var by = String(rp.by || '').slice(0, 60);
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][10]) !== pid) continue;
+    var st = String(rows[i][8] || '').toLowerCase();
+    if (st.indexOf('оправ') === 0 || st.indexOf('готов') === 0 || st.indexOf('сменен') === 0) continue;
+    sh.getRange(i + 2, 9).setValue('Сменена – ' + (by || '—') + ', ' + when);
+  }
 }
 
 function notifyTo_() {
